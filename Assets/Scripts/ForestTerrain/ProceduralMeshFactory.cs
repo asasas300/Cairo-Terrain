@@ -382,6 +382,137 @@ namespace CairoTerrain
             return mesh;
         }
 
+        public static Mesh CreateWaterDiscMesh(float radius, int rings = 14, int segments = 36)
+        {
+            List<Vector3> verts = new List<Vector3>();
+            List<int> tris = new List<int>();
+            List<Vector2> uvs = new List<Vector2>();
+
+            verts.Add(Vector3.zero);
+            uvs.Add(new Vector2(0.5f, 0.5f));
+
+            for (int r = 1; r <= rings; r++)
+            {
+                float rf = r / (float)rings;
+                float rad = rf * radius;
+                for (int s = 0; s < segments; s++)
+                {
+                    float a = (s / (float)segments) * Mathf.PI * 2f;
+                    float cx = Mathf.Cos(a);
+                    float cz = Mathf.Sin(a);
+                    verts.Add(new Vector3(cx * rad, 0f, cz * rad));
+                    uvs.Add(new Vector2(0.5f + cx * 0.5f * rf, 0.5f + cz * 0.5f * rf));
+                }
+            }
+
+            // Inner ring fan (clockwise viewed from +Y)
+            for (int s = 0; s < segments; s++)
+            {
+                int next = (s + 1) % segments;
+                tris.Add(0);
+                tris.Add(1 + next);
+                tris.Add(1 + s);
+            }
+
+            for (int r = 1; r < rings; r++)
+            {
+                int ringStart = 1 + (r - 1) * segments;
+                int nextRingStart = 1 + r * segments;
+                for (int s = 0; s < segments; s++)
+                {
+                    int next = (s + 1) % segments;
+                    int a = ringStart + s;
+                    int b = ringStart + next;
+                    int c = nextRingStart + s;
+                    int d = nextRingStart + next;
+
+                    tris.Add(a);
+                    tris.Add(b);
+                    tris.Add(d);
+
+                    tris.Add(a);
+                    tris.Add(d);
+                    tris.Add(c);
+                }
+            }
+
+            Mesh mesh = new Mesh();
+            mesh.name = "ProceduralWaterDisc";
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.SetUVs(0, uvs);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        public static Mesh CreateRowboatMesh()
+        {
+            // Sculpted cozy low-poly wooden rowboat hull (double-sided walls + flat floor)
+            List<Vector3> verts = new List<Vector3>();
+            List<int> tris = new List<int>();
+            List<Vector2> uvs = new List<Vector2>();
+
+            void AddDoubleQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+            {
+                int i = verts.Count;
+                verts.Add(a); verts.Add(b); verts.Add(c); verts.Add(d);
+                uvs.Add(new Vector2(0f, 0f)); uvs.Add(new Vector2(1f, 0f));
+                uvs.Add(new Vector2(1f, 1f)); uvs.Add(new Vector2(0f, 1f));
+                tris.Add(i); tris.Add(i + 1); tris.Add(i + 2);
+                tris.Add(i); tris.Add(i + 2); tris.Add(i + 3);
+
+                int j = verts.Count;
+                verts.Add(d); verts.Add(c); verts.Add(b); verts.Add(a);
+                uvs.Add(new Vector2(0f, 1f)); uvs.Add(new Vector2(1f, 1f));
+                uvs.Add(new Vector2(1f, 0f)); uvs.Add(new Vector2(0f, 0f));
+                tris.Add(j); tris.Add(j + 1); tris.Add(j + 2);
+                tris.Add(j); tris.Add(j + 2); tris.Add(j + 3);
+            }
+
+            float[] zStations = { -1.45f, -0.85f, 0f, 0.85f, 1.55f };
+            float[] halfBotW = { 0.14f, 0.44f, 0.56f, 0.40f, 0.04f };
+            float[] halfTopW = { 0.28f, 0.66f, 0.78f, 0.60f, 0.08f };
+            float[] botY = { 0.06f, 0.0f, 0.0f, 0.02f, 0.16f };
+            float[] topY = { 0.48f, 0.44f, 0.42f, 0.46f, 0.58f };
+
+            for (int s = 0; s < zStations.Length - 1; s++)
+            {
+                Vector3 lb0 = new Vector3(-halfBotW[s], botY[s], zStations[s]);
+                Vector3 rb0 = new Vector3(halfBotW[s], botY[s], zStations[s]);
+                Vector3 lt0 = new Vector3(-halfTopW[s], topY[s], zStations[s]);
+                Vector3 rt0 = new Vector3(halfTopW[s], topY[s], zStations[s]);
+
+                Vector3 lb1 = new Vector3(-halfBotW[s + 1], botY[s + 1], zStations[s + 1]);
+                Vector3 rb1 = new Vector3(halfBotW[s + 1], botY[s + 1], zStations[s + 1]);
+                Vector3 lt1 = new Vector3(-halfTopW[s + 1], topY[s + 1], zStations[s + 1]);
+                Vector3 rt1 = new Vector3(halfTopW[s + 1], topY[s + 1], zStations[s + 1]);
+
+                // Bottom hull
+                AddDoubleQuad(lb0, lb1, rb1, rb0);
+                // Left hull wall
+                AddDoubleQuad(lb0, lt0, lt1, lb1);
+                // Right hull wall
+                AddDoubleQuad(rb0, rb1, rt1, rt0);
+            }
+
+            // Stern transom cap
+            AddDoubleQuad(
+                new Vector3(-halfBotW[0], botY[0], zStations[0]),
+                new Vector3(halfBotW[0], botY[0], zStations[0]),
+                new Vector3(halfTopW[0], topY[0], zStations[0]),
+                new Vector3(-halfTopW[0], topY[0], zStations[0]));
+
+            Mesh mesh = new Mesh();
+            mesh.name = "ProceduralRowboat";
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.SetUVs(0, uvs);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
         public static Texture2D CreateProceduralGroundTexture(
             string texName,
             Color baseColor,

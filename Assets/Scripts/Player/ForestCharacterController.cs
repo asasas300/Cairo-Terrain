@@ -55,6 +55,10 @@ namespace CairoTerrain
         public Transform leftLeg;
         public Transform rightLeg;
 
+        [Header("Interaction & Footsteps")]
+        public float interactDistance = 3.2f;
+        public float footstepVolume = 0.28f;
+
         public MovementState CurrentState { get; private set; } = MovementState.Idle;
         public bool IsCrouching { get; private set; }
         public bool IsRunning { get; private set; }
@@ -72,6 +76,14 @@ namespace CairoTerrain
         private float cameraPitch = 14f;
         private float walkCycle;
         private Renderer[] visualRenderers;
+
+        private AudioSource footstepSource;
+        private AudioClip stepClip;
+        private AudioClip landClip;
+        private float stepTimer;
+        private bool wasGrounded = true;
+        private IForestInteractable activeInteractable;
+        private float nextInteractScanTime;
 
         private void Awake()
         {
@@ -104,6 +116,12 @@ namespace CairoTerrain
                 visualRenderers = visualRoot.GetComponentsInChildren<Renderer>(true);
             }
 
+            footstepSource = gameObject.AddComponent<AudioSource>();
+            footstepSource.spatialBlend = 0f;
+            footstepSource.playOnAwake = false;
+            stepClip = ForestAudioAmbience.GenerateFootstepClip("PlayerStep", false);
+            landClip = ForestAudioAmbience.GenerateFootstepClip("PlayerLand", true);
+
             ApplyViewModeVisibility();
         }
 
@@ -115,6 +133,8 @@ namespace CairoTerrain
             HandleJumpInput();
             UpdateMovement();
             UpdateState();
+            UpdateFootsteps();
+            UpdateInteraction();
             UpdateCameraTransform();
             UpdateProceduralAnimation();
         }
@@ -429,6 +449,88 @@ namespace CairoTerrain
                     visualRenderers[i].enabled = visible;
                 }
             }
+        }
+
+        private void UpdateFootsteps()
+        {
+            if (footstepSource == null) return;
+
+            if (!wasGrounded && IsGrounded)
+            {
+                footstepSource.pitch = Random.Range(0.90f, 1.05f);
+                footstepSource.PlayOneShot(landClip, footstepVolume * 1.25f);
+            }
+            wasGrounded = IsGrounded;
+
+            float planarSpeed = new Vector3(horizontalVelocity.x, 0f, horizontalVelocity.z).magnitude;
+            if (!IsGrounded || planarSpeed < 0.35f)
+            {
+                stepTimer = 0.08f;
+                return;
+            }
+
+            stepTimer -= Time.deltaTime;
+            if (stepTimer <= 0f)
+            {
+                footstepSource.pitch = IsRunning ? Random.Range(1.05f, 1.22f) : (IsCrouching ? Random.Range(0.76f, 0.88f) : Random.Range(0.92f, 1.08f));
+                float vol = IsCrouching ? footstepVolume * 0.45f : (IsRunning ? footstepVolume * 1.15f : footstepVolume);
+                footstepSource.PlayOneShot(stepClip, vol);
+                stepTimer = IsRunning ? 0.30f : (IsCrouching ? 0.56f : 0.44f);
+            }
+        }
+
+        private void UpdateInteraction()
+        {
+            if (Time.time >= nextInteractScanTime)
+            {
+                nextInteractScanTime = Time.time + 0.12f;
+                activeInteractable = FindNearestInteractable();
+            }
+
+            if (activeInteractable != null && Input.GetKeyDown(KeyCode.E))
+            {
+                activeInteractable.Interact();
+            }
+        }
+
+        private IForestInteractable FindNearestInteractable()
+        {
+            MonoBehaviour[] all = FindObjectsOfType<MonoBehaviour>();
+            IForestInteractable best = null;
+            float bestDist = interactDistance;
+            Vector3 playerCenter = transform.position + Vector3.up * 1.0f;
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                IForestInteractable candidate = all[i] as IForestInteractable;
+                if (candidate == null) continue;
+                float d = Vector3.Distance(playerCenter, candidate.GetInteractionPoint());
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+
+        private void OnGUI()
+        {
+            if (activeInteractable == null)
+            {
+                return;
+            }
+
+            string prompt = activeInteractable.GetPromptText();
+            GUIStyle style = new GUIStyle(GUI.skin.box);
+            style.alignment = TextAnchor.MiddleCenter;
+            style.fontSize = 14;
+            style.fontStyle = FontStyle.Bold;
+            style.normal.textColor = Color.white;
+
+            float w = 210f;
+            float h = 34f;
+            GUI.Box(new Rect((Screen.width - w) * 0.5f, Screen.height - 76f, w, h), prompt, style);
         }
     }
 }

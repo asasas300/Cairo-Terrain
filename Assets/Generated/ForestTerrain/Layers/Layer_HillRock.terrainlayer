@@ -8,7 +8,7 @@ TerrainLayer:
   m_PrefabAsset: {fileID: 0}
   m_Name: Layer_HillRock
   m_DiffuseTexture: {fileID: 2800000, guid: a83efafc384b5d34ab26a5c49d9f8d55, type: 3}
-  m_NormalMapTexture: {fileID: 0}
+  m_NormalMapTexture: {fileID: 2800000, guid: 94f6e82e854558c4188c470c74117535, type: 3}
   m_MaskMapTexture: {fileID: 0}
   m_TileSize: {x: 14, y: 14}
   m_TileOffset: {x: 0, y: 0}

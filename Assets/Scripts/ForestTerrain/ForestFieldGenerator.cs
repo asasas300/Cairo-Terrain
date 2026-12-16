@@ -17,17 +17,43 @@ namespace CairoTerrain
 
         private void Start()
         {
-            // If someone hits Play in an empty scene with this script attached, auto-generate
+            EnsureUpgradedSettings();
+
             Transform existing = transform.Find("ForestField_Generated");
-            if (existing == null)
+            bool needsUpgrade = existing == null
+                || existing.Find("ForestAtmosphereController") == null
+                || (settings.includePondAndDock && existing.Find("ForestPond") == null);
+
+            if (needsUpgrade)
             {
                 Generate(null, null);
             }
 
-            // Ensure a playable character exists in Play Mode so walk/run/jump/crouch work immediately
             if (FindObjectOfType<ForestCharacterController>() == null)
             {
                 SpawnPlayerOnPath();
+            }
+        }
+
+        public void EnsureUpgradedSettings()
+        {
+            if (settings == null)
+            {
+                settings = new ForestTerrainSettings();
+                return;
+            }
+
+            if (settings.settingsVersion < 2 || settings.pondRadius < 1f)
+            {
+                settings.clearingRadius = 15.5f;
+                settings.clearingHeightNormalized = 0.24f;
+                settings.includePondAndDock = true;
+                settings.pondOffset = new Vector2(-23f, -8f);
+                settings.pondRadius = 11.5f;
+                settings.includeCampfireAndWell = true;
+                settings.includeWildlifeAndAudio = true;
+                settings.startingTimeOfDay = 16.4f;
+                settings.settingsVersion = 2;
             }
         }
 
@@ -41,7 +67,7 @@ namespace CairoTerrain
 
             float rotRad = settings.houseRotationY * Mathf.Deg2Rad;
             Vector3 houseFront = new Vector3(-Mathf.Sin(rotRad), 0f, -Mathf.Cos(rotRad));
-            Vector3 spawnPos = transform.position + houseFront * 12.0f;
+            Vector3 spawnPos = transform.position + houseFront * 12.2f;
 
             if (terrain != null)
             {
@@ -60,19 +86,22 @@ namespace CairoTerrain
             ForestMaterialPalette customPalette,
             System.Action<TerrainData, TerrainLayer[], Mesh[], ForestMaterialPalette> onAssetsCreated)
         {
+            EnsureUpgradedSettings();
             ClearGenerated();
 
             GameObject root = new GameObject("ForestField_Generated");
             root.transform.SetParent(transform, false);
             GeneratedRoot = root;
 
-            ForestMaterialPalette palette = customPalette ?? ForestMaterialPalette.CreateRuntimePalette();
+            ForestMaterialPalette palette = customPalette ?? ForestMaterialPalette.CreateRuntimePalette(settings.seed);
 
-            // Shared procedural meshes (reused across instances for clean memory & batching)
-            Mesh gableRoofMesh = ProceduralMeshFactory.CreateGableRoofMesh(6.50f, 5.75f, 2.588f, 0.16f);
-            Mesh gableWallMesh = ProceduralMeshFactory.CreateGableWallMesh(5.40f, 2.15f, 4.60f);
+            // Shared procedural meshes matching upgraded walk-in cabin & pond dock
+            Mesh gableRoofMesh = ProceduralMeshFactory.CreateGableRoofMesh(6.70f, 6.00f, 2.632f, 0.16f);
+            Mesh gableWallMesh = ProceduralMeshFactory.CreateGableWallMesh(5.60f, 2.20f, 4.80f);
             Mesh pineConeMesh = ProceduralMeshFactory.CreateConeMesh(1f, 0f, 1f, 7);
             Mesh grassTuftMesh = ProceduralMeshFactory.CreateGrassTuftMesh(5, 0.55f, 0.24f);
+            Mesh waterDiscMesh = ProceduralMeshFactory.CreateWaterDiscMesh(settings.pondRadius * 1.06f, 14, 36);
+            Mesh rowboatMesh = ProceduralMeshFactory.CreateRowboatMesh();
             Mesh[] rockMeshes =
             {
                 ProceduralMeshFactory.CreateLowPolyRockMesh(settings.seed + 11, 1f),
@@ -84,10 +113,13 @@ namespace CairoTerrain
                 rockMeshes[i].name = "ProceduralRock_" + i;
             }
 
-            List<Mesh> allMeshes = new List<Mesh> { gableRoofMesh, gableWallMesh, pineConeMesh, grassTuftMesh };
+            List<Mesh> allMeshes = new List<Mesh>
+            {
+                gableRoofMesh, gableWallMesh, pineConeMesh, grassTuftMesh, waterDiscMesh, rowboatMesh
+            };
             allMeshes.AddRange(rockMeshes);
 
-            // 1. Build TerrainData + TerrainLayers
+            // 1. TerrainData + PBR TerrainLayers (with normal maps)
             TerrainData terrainData = persistentTerrainData != null ? persistentTerrainData : new TerrainData();
             terrainData.name = "ForestTerrainData";
 
@@ -103,21 +135,20 @@ namespace CairoTerrain
                 : CreateTerrainLayers(settings.seed);
             terrainData.terrainLayers = layers;
 
-            // Let Editor save assets before painting if desired
             if (onAssetsCreated != null)
             {
                 onAssetsCreated(terrainData, layers, allMeshes.ToArray(), palette);
             }
 
-            // 2. Sculpt heightmap (rolling forest hills + softly flattened central clearing + gentle trail)
+            // 2. Sculpt heightmap (hills + flat clearing + carved forest pond basin + gentle footpaths)
             float[,] heights = GenerateHeightmap(hmRes);
             terrainData.SetHeights(0, 0, heights);
 
-            // 3. Paint splatmap (meadow grass, deep forest moss, dirt path, rocky slopes)
+            // 3. Paint splatmap (meadow grass, deep forest moss, dirt/sand paths & shore, rocky slopes)
             float[,,] splatmap = GenerateSplatmap(terrainData, alphaRes);
             terrainData.SetAlphamaps(0, 0, splatmap);
 
-            // 4. Create Terrain GameObject centered around this transform
+            // 4. Create Terrain GameObject
             GameObject terrainObj = Terrain.CreateTerrainGameObject(terrainData);
             terrainObj.name = "ForestTerrain";
             terrainObj.transform.SetParent(root.transform, false);
@@ -138,7 +169,7 @@ namespace CairoTerrain
             }
             GeneratedTerrain = terrain;
 
-            // 5. Place the little forest house at the center of the clearing
+            // 5. Build the walk-in little forest house at the center of the clearing
             Vector3 houseWorldPos = transform.position;
             houseWorldPos.y = terrain.SampleHeight(houseWorldPos) + terrain.transform.position.y;
             ForestHouseBuilder.BuildLittleHouse(
@@ -150,21 +181,74 @@ namespace CairoTerrain
                 gableRoofMesh,
                 gableWallMesh);
 
-            // 6. Populate surrounding pine/broadleaf forest, boulders, bushes, and meadow tufts
+            // 6. Build Cozy Landmarks: Campfire, Wishing Well, Forest Pond + Dock + Rowboat, Mushrooms
+            Vector3 campfireWorldPos = houseWorldPos + new Vector3(9.4f, 0f, -4.8f);
+            CampfireController campfireCtrl = null;
+            if (settings.includeCampfireAndWell)
+            {
+                GameObject campfireObj = ForestLandmarkBuilder.BuildCampfireSite(root.transform, campfireWorldPos, terrain, palette);
+                campfireCtrl = campfireObj.GetComponent<CampfireController>();
+
+                Vector3 wellPos = houseWorldPos + new Vector3(-8.4f, 0f, -2.5f);
+                ForestLandmarkBuilder.BuildWishingWell(root.transform, wellPos, terrain, palette);
+            }
+
+            Vector3 pondWorldPos = transform.position + new Vector3(settings.pondOffset.x, 0f, settings.pondOffset.y);
+            if (settings.includePondAndDock)
+            {
+                float waterLevelY = terrain.transform.position.y + (settings.clearingHeightNormalized - 0.055f) * settings.maxTerrainHeight;
+                ForestLandmarkBuilder.BuildForestPondAndDock(
+                    root.transform,
+                    pondWorldPos,
+                    waterLevelY,
+                    settings.pondRadius,
+                    terrain,
+                    palette,
+                    waterDiscMesh,
+                    rowboatMesh,
+                    settings.seed);
+            }
+
+            ForestLandmarkBuilder.ScatterForestMushrooms(root.transform, terrain, houseWorldPos, settings.clearingRadius, palette, settings.seed);
+
+            // 7. Populate surrounding pine/broadleaf forest, boulders, bushes, and meadow tufts
             ForestPropBuilder.PopulateForest(
                 root.transform,
                 terrain,
                 settings,
                 palette,
-                GetDistanceToDirtPath,
+                GetExclusionDistanceToWalkableAreas,
                 pineConeMesh,
                 rockMeshes,
                 grassTuftMesh);
 
-            // 7. Configure atmospheric golden afternoon sunlight, sky ambient, and forest mist
+            // 8. Wildlife (birds, butterflies, fireflies, falling leaves) + Spatial Forest Audio
+            ParticleSystem fireflies = null;
+            if (settings.includeWildlifeAndAudio)
+            {
+                fireflies = ForestWildlifeBuilder.BuildWildlifeAndAtmosphereParticles(
+                    root.transform, houseWorldPos, terrain, palette, settings.seed);
+
+                GameObject audioObj = new GameObject("ForestAudioAmbience");
+                audioObj.transform.SetParent(root.transform, false);
+                ForestAudioAmbience audio = audioObj.AddComponent<ForestAudioAmbience>();
+                audio.campfireWorldPos = campfireWorldPos;
+                audio.pondWorldPos = pondWorldPos;
+                audio.campfire = campfireCtrl;
+            }
+
+            // 9. Atmospheric custom Skybox, Golden Hour Sunlight & Interactive Day/Night Cycle (Press T)
             if (settings.configureLightingAndFog)
             {
-                ConfigureAtmosphere();
+                Light sun = ConfigureSunLight();
+                GameObject atmoObj = new GameObject("ForestAtmosphereController");
+                atmoObj.transform.SetParent(root.transform, false);
+                ForestAtmosphereController atmo = atmoObj.AddComponent<ForestAtmosphereController>();
+                atmo.timeOfDay = settings.startingTimeOfDay;
+                atmo.sunLight = sun;
+                atmo.skyboxMaterial = palette.SkyboxMaterial;
+                atmo.firefliesParticles = fireflies;
+                atmo.ApplyAtmosphere(settings.startingTimeOfDay);
             }
 
             return root;
@@ -184,14 +268,8 @@ namespace CairoTerrain
 
             for (int i = 0; i < toDestroy.Count; i++)
             {
-                if (Application.isPlaying)
-                {
-                    Destroy(toDestroy[i]);
-                }
-                else
-                {
-                    DestroyImmediate(toDestroy[i]);
-                }
+                if (Application.isPlaying) Destroy(toDestroy[i]);
+                else DestroyImmediate(toDestroy[i]);
             }
             GeneratedRoot = null;
             GeneratedTerrain = null;
@@ -200,16 +278,9 @@ namespace CairoTerrain
         public void FrameMainCamera()
         {
             Camera cam = Camera.main;
-            if (cam == null)
-            {
-                cam = FindObjectOfType<Camera>();
-            }
-            if (cam == null || GeneratedTerrain == null)
-            {
-                return;
-            }
+            if (cam == null) cam = FindObjectOfType<Camera>();
+            if (cam == null || GeneratedTerrain == null) return;
 
-            // Place camera looking gently down the winding dirt path toward the little forest house
             float rotRad = settings.houseRotationY * Mathf.Deg2Rad;
             Vector3 houseFront = new Vector3(-Mathf.Sin(rotRad), 0f, -Mathf.Cos(rotRad));
             Vector3 houseRight = new Vector3(Mathf.Cos(rotRad), 0f, -Mathf.Sin(rotRad));
@@ -250,7 +321,6 @@ namespace CairoTerrain
                 {
                     float lx = (x / (float)(res - 1)) * size - half;
 
-                    // Multi-octave rolling forest hills
                     float macro = Mathf.PerlinNoise(lx * settings.hillScale + ox1, lz * settings.hillScale + oy1);
                     float medium = Mathf.PerlinNoise(lx * settings.detailScale + ox2, lz * settings.detailScale + oy2);
                     float fine = Mathf.PerlinNoise(lx * 0.14f + ox1 * 0.5f, lz * 0.14f + oy2 * 0.5f);
@@ -259,23 +329,40 @@ namespace CairoTerrain
                     float edgeFactor = Mathf.Clamp01((distFromCenter - half * 0.42f) / (half * 0.58f));
                     float bowlRim = edgeFactor * edgeFactor * 0.36f;
 
-                    float rawHeight = 0.14f + macro * 0.44f + medium * 0.16f + fine * 0.04f + bowlRim;
+                    float rawHeight = 0.16f + macro * 0.42f + medium * 0.15f + fine * 0.04f + bowlRim;
 
-                    // Smoothly flatten the central meadow clearing for the house
+                    // Flatten central meadow clearing for house, campfire & wishing well
                     float clearingT = SmoothStep(
-                        settings.clearingRadius * 0.62f,
+                        settings.clearingRadius * 0.65f,
                         settings.clearingRadius + settings.clearingBlendWidth,
                         distFromCenter);
 
                     float finalHeight = Mathf.Lerp(settings.clearingHeightNormalized, rawHeight, clearingT);
 
-                    // Gently soften terrain along the winding dirt path so it feels walkable
+                    // Gently soften terrain along the dirt paths
                     float pathDist = GetDistanceToDirtPath(lx, lz);
                     if (pathDist < 4.5f)
                     {
                         float pathT = SmoothStep(1.4f, 4.5f, pathDist);
-                        float gentlePathHeight = Mathf.Lerp(settings.clearingHeightNormalized, finalHeight, 0.55f);
+                        float gentlePathHeight = Mathf.Lerp(settings.clearingHeightNormalized, finalHeight, 0.52f);
                         finalHeight = Mathf.Lerp(gentlePathHeight, finalHeight, pathT);
+                    }
+
+                    // Carve serene forest pond basin
+                    if (settings.includePondAndDock)
+                    {
+                        float pondDist = Vector2.Distance(new Vector2(lx, lz), settings.pondOffset);
+                        float basinOuter = settings.pondRadius + 6.5f;
+                        if (pondDist < basinOuter)
+                        {
+                            // Smooth bank transition down into a sunken pond bed
+                            float bankT = SmoothStep(settings.pondRadius * 0.85f, basinOuter, pondDist);
+                            float shoreHeight = Mathf.Lerp(settings.clearingHeightNormalized - 0.015f, finalHeight, bankT);
+
+                            float bedT = 1f - SmoothStep(settings.pondRadius * 0.30f, settings.pondRadius * 1.10f, pondDist);
+                            float pondBedHeight = settings.clearingHeightNormalized - 0.165f;
+                            finalHeight = Mathf.Lerp(shoreHeight, pondBedHeight, bedT);
+                        }
                     }
 
                     heights[z, x] = Mathf.Clamp01(finalHeight);
@@ -305,26 +392,28 @@ namespace CairoTerrain
                     float distCenter = Mathf.Sqrt(lx * lx + lz * lz);
                     float patchNoise = Mathf.PerlinNoise(lx * 0.08f + settings.seed, lz * 0.08f + settings.seed * 0.5f);
 
-                    // Layer 0: Meadow Grass
-                    // Layer 1: Deep Forest Moss
-                    // Layer 2: Warm Dirt Path
-                    // Layer 3: Rocky Hillside
                     float forestMask = SmoothStep(settings.clearingRadius - 2f, settings.clearingRadius + 10f, distCenter);
                     float mossWeight = forestMask * (0.45f + 0.55f * patchNoise);
                     float grassWeight = Mathf.Clamp01(1f - mossWeight * 0.85f);
 
-                    // Dirt path + cozy earth apron right under the house porch
                     float pathDist = GetDistanceToDirtPath(lx, lz);
                     float pathWeight = 1f - SmoothStep(1.35f, 2.85f, pathDist);
                     float houseApron = 1f - SmoothStep(3.8f, 6.2f, distCenter);
-                    float dirtWeight = Mathf.Clamp01(Mathf.Max(pathWeight, houseApron * 0.55f));
 
-                    // Rock appears on steeper slopes or high ridges
+                    // Sandy/pebble pond shore and bed
+                    float pondShoreWeight = 0f;
+                    if (settings.includePondAndDock)
+                    {
+                        float pondDist = Vector2.Distance(new Vector2(lx, lz), settings.pondOffset);
+                        pondShoreWeight = 1f - SmoothStep(settings.pondRadius * 0.92f, settings.pondRadius + 2.8f, pondDist);
+                    }
+
+                    float dirtWeight = Mathf.Clamp01(Mathf.Max(Mathf.Max(pathWeight, houseApron * 0.55f), pondShoreWeight * 0.92f));
+
                     float slopeRock = SmoothStep(16f, 30f, steepness);
                     float ridgeRock = SmoothStep(0.62f, 0.85f, heightNorm) * 0.65f;
                     float rockWeight = Mathf.Clamp01(Mathf.Max(slopeRock, ridgeRock));
 
-                    // Priority blend: dirt & rock override base grass/moss naturally
                     float remaining = Mathf.Clamp01(1f - Mathf.Max(dirtWeight, rockWeight));
                     float baseSum = Mathf.Max(0.001f, grassWeight + mossWeight);
                     float w0 = (grassWeight / baseSum) * remaining;
@@ -349,51 +438,103 @@ namespace CairoTerrain
             return map;
         }
 
+        private float GetExclusionDistanceToWalkableAreas(float lx, float lz)
+        {
+            float d = GetDistanceToDirtPath(lx, lz);
+
+            if (settings.includePondAndDock)
+            {
+                float pondDist = Vector2.Distance(new Vector2(lx, lz), settings.pondOffset);
+                // Keep trees/rocks cleanly outside the pond & bank
+                float pondMargin = pondDist - (settings.pondRadius + 2.4f);
+                d = Mathf.Min(d, Mathf.Max(0f, pondMargin));
+            }
+
+            if (settings.includeCampfireAndWell)
+            {
+                float campfireDist = Vector2.Distance(new Vector2(lx, lz), new Vector2(9.4f, -4.8f)) - 3.6f;
+                float wellDist = Vector2.Distance(new Vector2(lx, lz), new Vector2(-8.4f, -2.5f)) - 2.6f;
+                d = Mathf.Min(d, Mathf.Max(0f, Mathf.Min(campfireDist, wellDist)));
+            }
+
+            return d;
+        }
+
         private float GetDistanceToDirtPath(float lx, float lz)
         {
-            // Inverse Unity Y-rotation: world terrain-local (lx, lz) -> house-local (hx, hz) where front door faces -Z
+            // Main winding path from front porch (-Z in house space)
             float rad = settings.houseRotationY * Mathf.Deg2Rad;
             float cos = Mathf.Cos(rad);
             float sin = Mathf.Sin(rad);
             float hx = lx * cos - lz * sin;
             float hz = lx * sin + lz * cos;
 
-            // Path starts at the porch steps (hz = -3.6) and meanders outward to the forest edge
+            float mainPathDist;
             if (hz > -3.2f)
             {
-                return Vector2.Distance(new Vector2(hx, hz), new Vector2(0f, -3.2f));
+                mainPathDist = Vector2.Distance(new Vector2(hx, hz), new Vector2(0f, -3.2f));
+            }
+            else
+            {
+                float along = -hz - 3.2f;
+                float pathCenterX = Mathf.Sin(along * 0.13f) * 3.8f + Mathf.Sin(along * 0.055f) * 2.2f;
+                mainPathDist = Mathf.Abs(hx - pathCenterX);
             }
 
-            float along = -hz - 3.2f;
-            float pathCenterX = Mathf.Sin(along * 0.13f) * 3.8f + Mathf.Sin(along * 0.055f) * 2.2f;
-            return Mathf.Abs(hx - pathCenterX);
+            if (!settings.includePondAndDock)
+            {
+                return mainPathDist;
+            }
+
+            // Side footpath from front yard (-3, -8) to the wooden pond dock entrance
+            Vector2 pA = new Vector2(-2.5f, -7.8f);
+            Vector2 pB = settings.pondOffset + new Vector2(settings.pondRadius * 0.96f, 0.5f);
+            float sideDist = DistanceToSegment(new Vector2(lx, lz), pA, pB);
+
+            return Mathf.Min(mainPathDist, sideDist);
+        }
+
+        private static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 ab = b - a;
+            float lenSq = ab.sqrMagnitude;
+            if (lenSq < 0.0001f) return Vector2.Distance(p, a);
+            float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lenSq);
+            return Vector2.Distance(p, a + ab * t);
         }
 
         private TerrainLayer[] CreateTerrainLayers(int seed)
         {
+            Texture2D grassTex = ProceduralMeshFactory.CreateProceduralGroundTexture(
+                "Tex_MeadowGrass", new Color(0.24f, 0.45f, 0.18f), new Color(0.35f, 0.55f, 0.22f), new Color(0.49f, 0.61f, 0.26f),
+                256, 8f, seed + 1);
+            Texture2D mossTex = ProceduralMeshFactory.CreateProceduralGroundTexture(
+                "Tex_ForestMoss", new Color(0.14f, 0.27f, 0.13f), new Color(0.22f, 0.35f, 0.15f), new Color(0.30f, 0.24f, 0.14f),
+                256, 10f, seed + 2);
+            Texture2D dirtTex = ProceduralMeshFactory.CreateProceduralGroundTexture(
+                "Tex_DirtPath", new Color(0.46f, 0.35f, 0.22f), new Color(0.57f, 0.45f, 0.30f), new Color(0.36f, 0.27f, 0.18f),
+                256, 12f, seed + 3);
+            Texture2D rockTex = ProceduralMeshFactory.CreateProceduralGroundTexture(
+                "Tex_HillRock", new Color(0.39f, 0.39f, 0.37f), new Color(0.50f, 0.49f, 0.46f), new Color(0.30f, 0.35f, 0.28f),
+                256, 9f, seed + 4);
+
             TerrainLayer grass = new TerrainLayer
             {
                 name = "Layer_MeadowGrass",
-                diffuseTexture = ProceduralMeshFactory.CreateProceduralGroundTexture(
-                    "Tex_MeadowGrass",
-                    new Color(0.24f, 0.44f, 0.18f),
-                    new Color(0.34f, 0.54f, 0.22f),
-                    new Color(0.47f, 0.59f, 0.25f),
-                    256, 8f, seed + 1),
+                diffuseTexture = grassTex,
+                normalMapTexture = ProceduralTextureFactory.CreateNormalFromAlbedo("Tex_MeadowGrass_Normal", grassTex, 1.8f),
+                normalScale = 0.7f,
                 tileSize = new Vector2(10f, 10f),
-                smoothness = 0.05f,
+                smoothness = 0.06f,
                 metallic = 0f
             };
 
             TerrainLayer moss = new TerrainLayer
             {
                 name = "Layer_ForestMoss",
-                diffuseTexture = ProceduralMeshFactory.CreateProceduralGroundTexture(
-                    "Tex_ForestMoss",
-                    new Color(0.15f, 0.28f, 0.13f),
-                    new Color(0.22f, 0.34f, 0.15f),
-                    new Color(0.29f, 0.24f, 0.14f),
-                    256, 10f, seed + 2),
+                diffuseTexture = mossTex,
+                normalMapTexture = ProceduralTextureFactory.CreateNormalFromAlbedo("Tex_ForestMoss_Normal", mossTex, 2.0f),
+                normalScale = 0.8f,
                 tileSize = new Vector2(12f, 12f),
                 smoothness = 0.04f,
                 metallic = 0f
@@ -402,12 +543,9 @@ namespace CairoTerrain
             TerrainLayer dirt = new TerrainLayer
             {
                 name = "Layer_DirtPath",
-                diffuseTexture = ProceduralMeshFactory.CreateProceduralGroundTexture(
-                    "Tex_DirtPath",
-                    new Color(0.45f, 0.34f, 0.22f),
-                    new Color(0.55f, 0.43f, 0.29f),
-                    new Color(0.36f, 0.27f, 0.18f),
-                    256, 12f, seed + 3),
+                diffuseTexture = dirtTex,
+                normalMapTexture = ProceduralTextureFactory.CreateNormalFromAlbedo("Tex_DirtPath_Normal", dirtTex, 2.2f),
+                normalScale = 0.85f,
                 tileSize = new Vector2(8f, 8f),
                 smoothness = 0.06f,
                 metallic = 0f
@@ -416,12 +554,9 @@ namespace CairoTerrain
             TerrainLayer rock = new TerrainLayer
             {
                 name = "Layer_HillRock",
-                diffuseTexture = ProceduralMeshFactory.CreateProceduralGroundTexture(
-                    "Tex_HillRock",
-                    new Color(0.39f, 0.39f, 0.37f),
-                    new Color(0.49f, 0.48f, 0.45f),
-                    new Color(0.30f, 0.34f, 0.28f),
-                    256, 9f, seed + 4),
+                diffuseTexture = rockTex,
+                normalMapTexture = ProceduralTextureFactory.CreateNormalFromAlbedo("Tex_HillRock_Normal", rockTex, 2.8f),
+                normalScale = 1.0f,
                 tileSize = new Vector2(14f, 14f),
                 smoothness = 0.12f,
                 metallic = 0f
@@ -430,18 +565,8 @@ namespace CairoTerrain
             return new[] { grass, moss, dirt, rock };
         }
 
-        private void ConfigureAtmosphere()
+        private Light ConfigureSunLight()
         {
-            RenderSettings.fog = true;
-            RenderSettings.fogMode = FogMode.ExponentialSquared;
-            RenderSettings.fogColor = settings.fogColor;
-            RenderSettings.fogDensity = settings.fogDensity;
-
-            RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.56f, 0.72f, 0.86f);
-            RenderSettings.ambientEquatorColor = new Color(0.46f, 0.54f, 0.44f);
-            RenderSettings.ambientGroundColor = new Color(0.24f, 0.26f, 0.19f);
-
             Light sun = RenderSettings.sun;
             if (sun == null)
             {
@@ -467,8 +592,10 @@ namespace CairoTerrain
             sun.intensity = settings.sunIntensity;
             sun.shadows = LightShadows.Soft;
             sun.shadowStrength = 0.78f;
-            sun.transform.rotation = Quaternion.Euler(34f, -38f, 0f);
+            sun.shadowBias = 0.04f;
+            sun.shadowNormalBias = 0.35f;
             RenderSettings.sun = sun;
+            return sun;
         }
 
         private static float SmoothStep(float edge0, float edge1, float x)

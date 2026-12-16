@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -9,14 +10,23 @@ namespace CairoTerrain.EditorTools
     [InitializeOnLoad]
     public static class ForestTerrainBootstrap
     {
-        private const string SessionKey = "CairoTerrain_AutoBootstrapAttempted";
+        private const string SessionKey = "CairoTerrain_AutoBootstrapV2_Completed";
 
         static ForestTerrainBootstrap()
         {
-            EditorApplication.delayCall += TryInitialSceneCreation;
+            EditorApplication.delayCall += TryInitialOrUpgradeSceneCreation;
+            EditorApplication.playModeStateChanged += OnPlayModeChanged;
         }
 
-        private static void TryInitialSceneCreation()
+        private static void OnPlayModeChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.EnteredEditMode)
+            {
+                EditorApplication.delayCall += TryInitialOrUpgradeSceneCreation;
+            }
+        }
+
+        private static void TryInitialOrUpgradeSceneCreation()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
             {
@@ -28,25 +38,29 @@ namespace CairoTerrain.EditorTools
                 return;
             }
 
-            if (File.Exists(ForestTerrainEditorTools.GetFullPath(ForestTerrainEditorTools.ScenePath)))
+            bool sceneExists = File.Exists(ForestTerrainEditorTools.GetFullPath(ForestTerrainEditorTools.ScenePath));
+            bool v2AssetsExist = File.Exists(ForestTerrainEditorTools.GetFullPath(ForestTerrainEditorTools.V2MarkerPath));
+
+            if (sceneExists && v2AssetsExist)
             {
                 SessionState.SetBool(SessionKey, true);
                 return;
             }
 
-            SessionState.SetBool(SessionKey, true);
-
             Scene activeScene = SceneManager.GetActiveScene();
             bool isEmptyUntitled = string.IsNullOrEmpty(activeScene.path) && activeScene.rootCount <= 2;
-            bool canSwitchScene = !activeScene.isDirty || isEmptyUntitled;
+            bool isForestScene = activeScene.path == ForestTerrainEditorTools.ScenePath;
+            bool canAutoBuild = !activeScene.isDirty || isEmptyUntitled || isForestScene;
 
-            if (canSwitchScene)
+            if (canAutoBuild)
             {
-                ForestTerrainEditorTools.GenerateForestHouseScene(isEmptyUntitled);
+                SessionState.SetBool(SessionKey, true);
+                ForestTerrainEditorTools.GenerateForestHouseScene(true);
             }
             else
             {
-                Debug.Log("[Forest Terrain] Ready! Use menu 'Tools > Forest Terrain > Generate Forest House Scene' to create the 3D forest terrain & house scene.");
+                SessionState.SetBool(SessionKey, true);
+                Debug.Log("[Forest Terrain] Upgraded assets ready! Use 'Tools > Forest Terrain > Generate Forest House Scene' to rebuild with pond, campfire, wishing well, walk-in house, and dynamic sky.");
             }
         }
     }
@@ -60,6 +74,13 @@ namespace CairoTerrain.EditorTools
         private const string MeshesDir = GeneratedRoot + "/Meshes";
         private const string MaterialsDir = GeneratedRoot + "/Materials";
         private const string TerrainDataPath = GeneratedRoot + "/ForestTerrainData.asset";
+        public const string V2MarkerPath = MaterialsDir + "/Mat_ForestWater.mat";
+
+        public static string GetFullPath(string assetPath)
+        {
+            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
+            return Path.Combine(projectRoot, assetPath);
+        }
 
         [MenuItem("Tools/Forest Terrain/Generate Forest House Scene", priority = 10)]
         public static void GenerateForestHouseSceneMenu()
@@ -95,7 +116,7 @@ namespace CairoTerrain.EditorTools
 
             FocusSceneViewOnHouse(generator);
             Selection.activeGameObject = controllerObj;
-            Debug.Log("[Forest Terrain] Generated and saved scene at " + ScenePath);
+            Debug.Log("[Forest Terrain] Generated upgraded ForestHouse scene at " + ScenePath);
         }
 
         private static void AddSceneToBuildSettings(string scenePath)
@@ -237,29 +258,23 @@ namespace CairoTerrain.EditorTools
             EnsureFolder(MeshesDir);
             EnsureFolder(MaterialsDir);
 
-            // Reuse existing TerrainData asset if present so scene references stay clean
             TerrainData existingTerrainData = AssetDatabase.LoadAssetAtPath<TerrainData>(TerrainDataPath);
-            if (existingTerrainData != null)
-            {
-                generator.persistentTerrainData = existingTerrainData;
-            }
-            else
-            {
-                generator.persistentTerrainData = null;
-            }
-
-            // Force regeneration of textures/layers with current seed
+            generator.persistentTerrainData = existingTerrainData;
             generator.persistentTerrainLayers = null;
 
             generator.Generate(null, (terrainData, layers, meshes, palette) =>
             {
-                // Persist TerrainLayer textures as PNGs and save .terrainlayer assets
+                // 1. Persist TerrainLayer diffuse & normal textures and .terrainlayer assets
                 for (int i = 0; i < layers.Length; i++)
                 {
                     TerrainLayer layer = layers[i];
                     if (layer.diffuseTexture != null)
                     {
-                        layer.diffuseTexture = SaveTextureAsset(layer.diffuseTexture, TexturesDir + "/" + layer.diffuseTexture.name + ".png", true);
+                        layer.diffuseTexture = SaveTextureAsset(layer.diffuseTexture, TexturesDir + "/" + layer.diffuseTexture.name + ".png", true, false);
+                    }
+                    if (layer.normalMapTexture != null)
+                    {
+                        layer.normalMapTexture = SaveTextureAsset(layer.normalMapTexture, TexturesDir + "/" + layer.normalMapTexture.name + ".png", true, true);
                     }
 
                     string layerPath = LayersDir + "/" + layer.name + ".terrainlayer";
@@ -267,6 +282,8 @@ namespace CairoTerrain.EditorTools
                     if (existingLayer != null)
                     {
                         existingLayer.diffuseTexture = layer.diffuseTexture;
+                        existingLayer.normalMapTexture = layer.normalMapTexture;
+                        existingLayer.normalScale = layer.normalScale;
                         existingLayer.tileSize = layer.tileSize;
                         existingLayer.smoothness = layer.smoothness;
                         existingLayer.metallic = layer.metallic;
@@ -282,7 +299,7 @@ namespace CairoTerrain.EditorTools
                 terrainData.terrainLayers = layers;
                 generator.persistentTerrainLayers = layers;
 
-                // Persist TerrainData asset
+                // 2. Persist TerrainData asset
                 if (!AssetDatabase.Contains(terrainData))
                 {
                     AssetDatabase.CreateAsset(terrainData, TerrainDataPath);
@@ -293,23 +310,40 @@ namespace CairoTerrain.EditorTools
                 }
                 generator.persistentTerrainData = terrainData;
 
-                // Persist procedural meshes
+                // 3. Persist procedural meshes
                 for (int i = 0; i < meshes.Length; i++)
                 {
                     Mesh mesh = meshes[i];
                     string meshPath = MeshesDir + "/" + mesh.name + ".asset";
-                    Mesh existingMesh = AssetDatabase.LoadAssetAtPath<Mesh>(meshPath);
-                    if (existingMesh != null)
+                    if (AssetDatabase.LoadAssetAtPath<Mesh>(meshPath) != null)
                     {
                         AssetDatabase.DeleteAsset(meshPath);
                     }
                     AssetDatabase.CreateAsset(mesh, meshPath);
                 }
 
-                // Persist materials (and smoke texture)
+                // 4. Persist PBR material textures (albedo + normal maps) and re-bind to materials
+                Dictionary<Texture2D, Texture2D> savedTexMap = new Dictionary<Texture2D, Texture2D>();
+                for (int i = 0; i < palette.GeneratedAlbedoTextures.Count; i++)
+                {
+                    Texture2D src = palette.GeneratedAlbedoTextures[i];
+                    if (src != null)
+                    {
+                        savedTexMap[src] = SaveTextureAsset(src, TexturesDir + "/" + src.name + ".png", true, false);
+                    }
+                }
+                for (int i = 0; i < palette.GeneratedNormalTextures.Count; i++)
+                {
+                    Texture2D src = palette.GeneratedNormalTextures[i];
+                    if (src != null)
+                    {
+                        savedTexMap[src] = SaveTextureAsset(src, TexturesDir + "/" + src.name + ".png", true, true);
+                    }
+                }
+
                 if (palette.SmokeParticle != null && palette.SmokeParticle.mainTexture is Texture2D smokeTex)
                 {
-                    palette.SmokeParticle.mainTexture = SaveTextureAsset(smokeTex, TexturesDir + "/SoftSmokePuff.png", false);
+                    palette.SmokeParticle.mainTexture = SaveTextureAsset(smokeTex, TexturesDir + "/SoftSmokePuff.png", false, false);
                 }
 
                 Material[] mats = palette.GetAllMaterials();
@@ -317,9 +351,18 @@ namespace CairoTerrain.EditorTools
                 {
                     Material mat = mats[i];
                     if (mat == null) continue;
+
+                    if (mat.HasProperty("_MainTex") && mat.mainTexture is Texture2D alb && savedTexMap.TryGetValue(alb, out Texture2D savedAlb))
+                    {
+                        mat.mainTexture = savedAlb;
+                    }
+                    if (mat.HasProperty("_BumpMap") && mat.GetTexture("_BumpMap") is Texture2D nrm && savedTexMap.TryGetValue(nrm, out Texture2D savedNrm))
+                    {
+                        mat.SetTexture("_BumpMap", savedNrm);
+                    }
+
                     string matPath = MaterialsDir + "/" + mat.name + ".mat";
-                    Material existingMat = AssetDatabase.LoadAssetAtPath<Material>(matPath);
-                    if (existingMat != null)
+                    if (AssetDatabase.LoadAssetAtPath<Material>(matPath) != null)
                     {
                         AssetDatabase.DeleteAsset(matPath);
                     }
@@ -333,13 +376,7 @@ namespace CairoTerrain.EditorTools
             AssetDatabase.SaveAssets();
         }
 
-        public static string GetFullPath(string assetPath)
-        {
-            string projectRoot = Directory.GetParent(Application.dataPath).FullName;
-            return Path.Combine(projectRoot, assetPath);
-        }
-
-        private static Texture2D SaveTextureAsset(Texture2D source, string assetPath, bool repeatWrap)
+        private static Texture2D SaveTextureAsset(Texture2D source, string assetPath, bool repeatWrap, bool isNormalMap)
         {
             byte[] png = source.EncodeToPNG();
             File.WriteAllBytes(GetFullPath(assetPath), png);
@@ -348,8 +385,9 @@ namespace CairoTerrain.EditorTools
             TextureImporter importer = AssetImporter.GetAtPath(assetPath) as TextureImporter;
             if (importer != null)
             {
+                importer.textureType = isNormalMap ? TextureImporterType.NormalMap : TextureImporterType.Default;
                 importer.wrapMode = repeatWrap ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
-                importer.alphaIsTransparency = !repeatWrap;
+                importer.alphaIsTransparency = !repeatWrap && !isNormalMap;
                 importer.mipmapEnabled = true;
                 importer.SaveAndReimport();
             }
@@ -367,7 +405,7 @@ namespace CairoTerrain.EditorTools
 
             Vector3 housePos = generator.transform.position;
             housePos.y = generator.GeneratedTerrain.SampleHeight(housePos) + generator.GeneratedTerrain.transform.position.y + 2.2f;
-            sceneView.LookAt(housePos, Quaternion.Euler(20f, -155f, 0f), 22f);
+            sceneView.LookAt(housePos, Quaternion.Euler(20f, -155f, 0f), 24f);
             sceneView.Repaint();
         }
 
@@ -403,6 +441,7 @@ namespace CairoTerrain.EditorTools
             if (GUILayout.Button("Generate / Rebuild Forest Field", GUILayout.Height(30)))
             {
                 ForestTerrainEditorTools.BuildAndPersist(generator);
+                ForestTerrainEditorTools.AddOrReplacePlayer(generator);
                 EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
             }
 
@@ -412,6 +451,7 @@ namespace CairoTerrain.EditorTools
                 Undo.RecordObject(generator, "Randomize Forest Seed");
                 generator.settings.seed = Random.Range(1, 99999);
                 ForestTerrainEditorTools.BuildAndPersist(generator);
+                ForestTerrainEditorTools.AddOrReplacePlayer(generator);
                 EditorSceneManager.MarkSceneDirty(SceneManager.GetActiveScene());
             }
 
